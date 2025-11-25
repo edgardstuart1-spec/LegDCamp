@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Legado de Campeones - MVP Hito 1</title>
+  <link rel="stylesheet" href="chessboard-1.0.0.min.css">
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding-top: 20px;
+      background-color: #f4f4f4;
+    }
+    #myBoard {
+      width: 90vw;
+      max-width: 400px;
+      box-shadow: 5px 5px 15px rgba(0,0,0,0.2);
+    }
+    .info {
+      margin-top: 20px;
+      font-size: 1.1em;
+      font-weight: bold;
+      color: #333;
+    }
+  </style>
+  <script src="https://www.gstatic.com/firebasejs/7.20.0/firebase-app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/7.20.0/firebase-auth.js"></script>
+</head>
+<body>
+
+  <div id="login-view" style="display: flex; flex-direction: column; align-items: center; padding: 50px;">
+    <h2>Bienvenido a Legado de Campeones</h2>
+    <p>Necesitas iniciar sesión para jugar.</p>
+    <input type="email" id="email" placeholder="Correo Electrónico" style="margin: 5px; padding: 10px; width: 250px;">
+    <input type="password" id="password" placeholder="Contraseña (mín. 6 caracteres)" style="margin: 5px; padding: 10px; width: 250px;">
+    <button onclick="loginUser(document.getElementById('email').value, document.getElementById('password').value)" style="margin: 5px; padding: 10px; width: 250px;">Iniciar Sesión</button>
+    <button onclick="registerUser(document.getElementById('email').value, document.getElementById('password').value)" style="margin: 5px; padding: 10px; width: 250px;">Registrarse</button>
+  </div>
+
+  <div id="game-view" style="display: none; flex-direction: column; align-items: center;">
+    <h1>Legado de Campeones</h1>
+    <div id="myBoard"></div>
+    <p class="info" id="status">Turno de las Blancas</p>
+    <button onclick="logoutUser()" style="margin-top: 20px; padding: 10px;">Cerrar Sesión</button>
+  </div>
+
+  <script src="jquery-3.6.0.min.js"></script>
+  <script src="chess.js"></script>
+  <script src="chessboard-1.0.0.min.js"></script>
+  <script src="auth.js"></script>
+
+  <script>
+    // Variables globales
+    var game, board, $status;
+    var boardInitialized = false;
+    var gameStarted = false;
+    var engine = null;
+    var isEngineRunning = false;
+
+    // Reinicia todo el estado del juego
+    function resetGame() {
+      game = new Chess();
+      board = null;
+      boardInitialized = false;
+      isEngineRunning = false;
+      if (engine) {
+        try { engine.terminate(); } catch(e) {}
+      }
+      engine = null;
+    }
+
+    function showGame() {
+      resetGame(); // reinicia estado
+      document.getElementById('login-view').style.display = 'none';
+      document.getElementById('game-view').style.display = 'flex';
+      initBoard();
+      initEngine();
+      gameStarted = true;
+      updateStatus();
+    }
+
+    function initEngine() {
+      try {
+        engine = new Worker("stockfish.js");
+        engine.onmessage = onEngineMessage;
+        engine.postMessage("uci");
+        engine.postMessage("isready");
+        engine.postMessage("ucinewgame");
+        console.log("✅ Stockfish Worker inicializado.");
+      } catch (e) {
+        console.error("❌ No se pudo iniciar Stockfish Worker:", e);
+        engine = null;
+      }
+    }
+
+    function onEngineMessage(event) {
+      var line = event.data ? event.data.toString() : '';
+      if (line.includes('bestmove')) {
+        var match = line.match(/bestmove\s+([a-h][1-8][a-h][1-8][qrbn]?)/);
+        if (match) {
+          var uci = match[1];
+          var moveObj = { from: uci.substring(0,2), to: uci.substring(2,4) };
+          if (uci.length === 5) moveObj.promotion = uci[4];
+          var result = game.move(moveObj);
+          if (result) {
+            board.position(game.fen());
+            updateStatus();
+          }
+        }
+        isEngineRunning = false;
+      }
+    }
+
+    function makeBestMove() {
+      if (!engine || game.game_over()) {
+        isEngineRunning = false;
+        return;
+      }
+      engine.postMessage("position fen " + game.fen());
+      engine.postMessage("go depth 12");
+    }
+
+    function onDragStart(source, piece) {
+      if (game.game_over() || !gameStarted || isEngineRunning) return false;
+      if ((game.turn() === 'w' && piece.startsWith('b')) ||
+          (game.turn() === 'b' && piece.startsWith('w'))) {
+        return false;
+      }
+    }
+
+    function onDrop(source, target) {
+      var move = game.move({ from: source, to: target, promotion: 'q' });
+      if (move === null) return 'snapback';
+      updateStatus();
+      if (game.turn() === 'b') {
+        isEngineRunning = true;
+        setTimeout(makeBestMove, 200);
+      }
+    }
+
+    function onSnapEnd() {
+      board.position(game.fen());
+    }
+
+    function updateStatus() {
+      var status = '';
+      var moveColor = (game.turn() === 'b') ? 'Negras' : 'Blancas';
+      if (game.in_checkmate()) {
+        status = '¡Jaque Mate! Ganan las ' + (moveColor === 'Negras' ? 'Blancas' : 'Negras');
+      } else if (game.in_draw()) {
+        status = 'Juego Terminado por tablas';
+      } else {
+        status = 'Turno de las ' + moveColor;
+        if (game.in_check()) status += ' (¡Jaque!)';
+      }
+      $status.html(status);
+    }
+
+    function initBoard() {
+      if (boardInitialized && board) {
+        board.resize();
+        return;
+      }
+      $status = $('#status');
+      var config = {
+        draggable: true,
+        position: 'start',
+        pieceTheme: 'img/chesspieces/wikipedia/{piece}.png',
+        onDragStart: onDragStart,
+        onDrop: onDrop,
+        onSnapEnd: onSnapEnd
+      };
+      board = Chessboard('myBoard', config);
+      boardInitialized = true;
+      updateStatus();
+    }
+  </script>
+</body>
+</html>
